@@ -6,7 +6,8 @@ param(
     [string]$AssetsDir = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipSvn,
     [switch]$Headless,
-    [ValidateRange(3,300)][int]$ObserveSeconds = 20
+    [ValidateRange(3,300)][int]$ObserveSeconds = 20,
+    [ValidateRange(-1,2147483647)][int]$MaxClockSkewMinutes = 5
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,82 @@ $prefix = $root + '\'
 $lock = $null
 $script:plan = $null
 function Log([string]$Message) { Write-Host ('[{0:HH:mm:ss}] {1}' -f (Get-Date), $Message) }
+function Convert-MasterTimeSample([string]$DateHeader, [datetime]$AgentStartUtc, [datetime]$AgentEndUtc, [double]$ElapsedSeconds) {
+    if ($ElapsedSeconds -lt 0 -or $ElapsedSeconds -gt 5) { throw 'Master time response was too slow to trust (limit: 5 seconds).' }
+    if ([Math]::Abs(($AgentEndUtc - $AgentStartUtc).TotalSeconds - $ElapsedSeconds) -gt 1) {
+        throw 'Agent clock changed while checking master time; operation cancelled.'
+    }
+    try {
+        $masterUtc = [DateTimeOffset]::ParseExact($DateHeader, 'r', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal).UtcDateTime
+    } catch { throw 'Jenkins master did not return a valid HTTP Date header; operation cancelled.' }
+    # HTTP Date has second-level precision; compensate approximately for network transit.
+    $masterAtReceive = $masterUtc.AddSeconds($ElapsedSeconds / 2.0)
+    [pscustomobject]@{
+        AgentUtc=$AgentEndUtc
+        MasterUtc=$masterAtReceive
+        OffsetSeconds=($masterAtReceive - $AgentEndUtc).TotalSeconds
+        RoundtripSeconds=$ElapsedSeconds
+    }
+}
+function Get-MasterTimeSample {
+    $url = $env:MASTER_TIME_URL
+    if ([string]::IsNullOrWhiteSpace($url)) { $url = $env:JENKINS_URL }
+    if ([string]::IsNullOrWhiteSpace($url)) { throw 'Master time URL is missing. Set MASTER_TIME_URL to the direct Jenkins master URL, or provide JENKINS_URL.' }
+    $uri = $null
+    if (-not [uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @('http','https') -or $uri.UserInfo) {
+        throw 'Master time URL must be an HTTP(S) URL without embedded credentials.'
+    }
+    $builder = New-Object UriBuilder($uri)
+    $query = $builder.Query.TrimStart('?')
+    if ($query) { $query += '&' }
+    $builder.Query = $query + 'jenkins_timecheck=' + [Guid]::NewGuid().ToString('N')
+    $request = [Net.HttpWebRequest]::Create($builder.Uri)
+    $request.Method = 'HEAD'
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 5000
+    $request.ReadWriteTimeout = 5000
+    $request.Proxy = $null
+    $request.CachePolicy = New-Object Net.Cache.RequestCachePolicy([Net.Cache.RequestCacheLevel]::NoCacheNoStore)
+    $request.Headers['Cache-Control'] = 'no-cache, no-store'
+    $response = $null
+    $started = [DateTime]::UtcNow
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        try { $response = $request.GetResponse() } catch [Net.WebException] {
+            # A Jenkins login/permission response still has the master's Date header.
+            $response = $_.Exception.Response
+            if (-not $response) { throw 'Cannot contact Jenkins master for time verification; operation cancelled.' }
+        }
+        $received = [DateTime]::UtcNow
+        $timer.Stop()
+        $status = [int]$response.StatusCode
+        if (($status -lt 200 -or $status -ge 400) -and $status -notin @(401,403)) {
+            throw ('Master time request failed with HTTP ' + $status + '; operation cancelled.')
+        }
+        $age = [string]$response.Headers['Age']
+        if ($age -and $age -ne '0') { throw 'Cached master time response rejected. Use the direct Jenkins master URL.' }
+        Log ('Master time source=' + $uri.GetLeftPart([UriPartial]::Authority) + '; HTTP=' + $status)
+        return Convert-MasterTimeSample ([string]$response.Headers['Date']) $started $received $timer.Elapsed.TotalSeconds
+    } finally {
+        $timer.Stop()
+        if ($response) { $response.Dispose() }
+    }
+}
+function Assert-MasterClock([int]$LimitMinutes) {
+    if ($LimitMinutes -eq -1) {
+        Log 'Master time check skipped: MaxClockSkewMinutes=-1.'
+        return
+    }
+    $limitSeconds = [double]$LimitMinutes * 60.0
+    $sample = Get-MasterTimeSample
+    $difference = [Math]::Abs([double]$sample.OffsetSeconds)
+    Log ('Master time check: AgentUTC=' + $sample.AgentUtc.ToString('o') + '; MasterUTC=' + $sample.MasterUtc.ToString('o') + '; absolute difference=' + $difference.ToString('F3', [Globalization.CultureInfo]::InvariantCulture) + ' seconds; limit=' + $LimitMinutes + ' minutes (' + $limitSeconds + ' seconds)')
+    if ($difference -gt $limitSeconds) {
+        throw ('Agent/master clock difference exceeds ' + $LimitMinutes + ' minutes. Operation cancelled before stopping or starting servers. Correct the clock and retry.')
+    }
+    Log 'Master time check passed.'
+}
+
 function Read-NtpSampleLines([string[]]$Lines) {
     foreach ($line in $Lines) {
         if ($line -match '^\s*\d{1,2}:\d{2}:\d{2}\s*,\s*([+-]\d+(?:[.,]\d+)?)s\s*$') {
@@ -254,6 +331,34 @@ function Check-Svn {
         throw 'SVN conflicts detected; resolve them before startup.'
     }
 }
+function Report-ServerProcesses {
+    $rows = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -in $script:plan.Names -or $_.Name -ieq 'ServerManage.exe'
+    })
+    Log ('Process inventory on ' + $env:COMPUTERNAME + '; target Assets=' + $root)
+    foreach ($row in $rows) {
+        $path = [string]$row.ExecutablePath
+        $scope = 'OTHER-DIRECTORY'
+        if ([string]::IsNullOrWhiteSpace($path)) { $path = '<unreadable>'; $scope = 'UNREADABLE' }
+        elseif ($path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { $scope = 'TARGET' }
+        if ($row.Name -ieq 'ServerManage.exe') { $scope = 'MANAGER-PRESERVED' }
+        Log ($scope + ' ' + $row.Name + ' PID=' + $row.ProcessId + '; Session=' + $row.SessionId + '; EXE=' + $path)
+    }
+    if ($rows.Count -eq 0) { Log 'No listed server processes or ServerManage found.' }
+}
+function Confirm-ServersStopped {
+    for ($i=0; $i -lt 5; $i++) {
+        Start-Sleep -Seconds 1
+        $remaining = @(Snapshot)
+        if ($remaining.Count -gt 0) {
+            Report-ServerProcesses
+            throw ('Target server processes remain or reappeared after stop; PID=' + (($remaining | ForEach-Object {$_.ProcessId}) -join ',') + '. Check watchdogs or other launchers.')
+        }
+    }
+    Report-ServerProcesses
+    Log ('STOP VERIFIED: no listed server processes under ' + $root + ' for five seconds. Other directories and ServerManage are preserved.')
+}
+
 function Stop-Servers {
     foreach ($name in $script:plan.Close) {
         foreach ($row in @(Snapshot | Where-Object { $_.Name -ieq $name })) {
@@ -264,7 +369,7 @@ function Stop-Servers {
                 if (-not [string]::Equals($p.MainModule.FileName, $row.ExecutablePath, [StringComparison]::OrdinalIgnoreCase)) {
                     throw 'Process identity changed.'
                 }
-                Log ('Stop ' + $name + ' PID=' + $row.ProcessId)
+                Log ('Stop ' + $name + ' PID=' + $row.ProcessId + '; Session=' + $row.SessionId + '; EXE=' + $row.ExecutablePath)
                 $p.Kill()
                 if (-not $p.WaitForExit(10000)) { throw ('Stop timed out: ' + $name) }
             } catch {
@@ -272,8 +377,7 @@ function Stop-Servers {
             } finally { if ($p) { $p.Dispose() } }
         }
     }
-    if (@(Snapshot).Count -gt 0) { throw 'Some deployment processes remain running.' }
-    Log 'All listed deployment processes stopped.'
+    Confirm-ServersStopped
 }
 function Invoke-ApplicationCopy {
     $copyScript = Join-Path $root 'copy.bat'
@@ -309,7 +413,7 @@ function Start-Servers([string]$Token) {
         $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Normal
         try { $p = [Diagnostics.Process]::Start($info) } catch { throw ('Launch failed: ' + $item.Name) }
         if (-not $p) { throw ('No process handle returned: ' + $item.Name) }
-        Log ('Start ' + $item.Name + ' PID=' + $p.Id)
+        Log ('Start ' + $item.Name + ' PID=' + $p.Id + '; Session=' + $p.SessionId + '; EXE=' + $item.Target)
         $p.Dispose()
         if ($item.Delay -gt 0) { Start-Sleep -Milliseconds $item.Delay }
     }
@@ -322,13 +426,15 @@ function Start-Servers([string]$Token) {
             }
         }
     }
+    Report-ServerProcesses
     Log ('PASS: all expected processes remained alive for ' + $ObserveSeconds + ' seconds. Business readiness is not tested.')
 }
 $code = 1
 try {
     Log ('Action=' + $Action + '; Assets=' + $root)
-    Log ('Script=' + $PSCommandPath + '; clock-fix=relative-v4-pooled')
+    Log ('Script=' + $PSCommandPath + '; clock-fix=relative-v4-pooled; maintenance-fix=process-diag-v1; time-guard=master-v3-config')
     Log ('Runtime: Windows PowerShell=' + $PSVersionTable.PSVersion + '; CLR=' + [Environment]::Version + '; 64bit=' + [Environment]::Is64BitProcess)
+    if ($Action -in @('Start','Restart','Update-Restart')) { Assert-MasterClock  }
     if ($Action -eq 'Sync-Time') {
         Sync-Clock
     } else {
@@ -338,6 +444,7 @@ try {
     if ($Action -eq 'Check') {
         Log 'CHECK OK. No HTTP, process operations, SVN update, or file writes performed.'
     } elseif ($Action -eq 'Status') {
+        Report-ServerProcesses
         $running = @(Snapshot)
         foreach ($item in $script:plan.Open) {
             $matches = @($running | Where-Object { $_.ExecutablePath -ieq $item.Target -or $_.ExecutablePath -ieq $item.Source })
