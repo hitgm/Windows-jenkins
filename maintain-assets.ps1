@@ -79,7 +79,7 @@ function Get-MasterTimeSample {
         if ($response) { $response.Dispose() }
     }
 }
-function Assert-MasterClock([int]$LimitMinutes) {
+function Assert-MasterClock([Parameter(Mandatory)][int]$LimitMinutes) {
     if ($LimitMinutes -eq -1) {
         Log 'Master time check skipped: MaxClockSkewMinutes=-1.'
         return
@@ -434,7 +434,7 @@ try {
     Log ('Action=' + $Action + '; Assets=' + $root)
     Log ('Script=' + $PSCommandPath + '; clock-fix=relative-v4-pooled; maintenance-fix=process-diag-v1; time-guard=master-v3-config')
     Log ('Runtime: Windows PowerShell=' + $PSVersionTable.PSVersion + '; CLR=' + [Environment]::Version + '; 64bit=' + [Environment]::Is64BitProcess)
-    if ($Action -in @('Start','Restart','Update-Restart')) { Assert-MasterClock  }
+    if ($Action -in @('Start','Restart','Update-Restart')) { Assert-MasterClock -LimitMinutes $MaxClockSkewMinutes }
     if ($Action -eq 'Sync-Time') {
         Sync-Clock
     } else {
