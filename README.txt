@@ -13,6 +13,7 @@
   maintain-assets.bat Stop
   maintain-assets.bat Start
   maintain-assets.bat Restart
+  maintain-assets.bat Update
   maintain-assets.bat Update-Restart
   maintain-assets.bat Sync-Time
 
@@ -23,12 +24,13 @@
   Stop            按关闭清单强制终止当前部署目录内的目标进程。
   Start           执行启动前检查，运行 copy.bat，校验程序，获取新的启动令牌，将程序复制到临时目录后启动并观察进程。
   Restart         完成预检后停止目标进程，再执行启动流程。
+  Update          仅更新 ASSETS_DIR 指定的 SVN 工作副本，保留当前服务运行状态。冲突时采用远端版本。UPDATE_SVN 只控制 Update-Restart。
   Update-Restart  完成预检后停止目标进程，更新 SVN，再执行启动流程。UPDATE_SVN=false 时跳过 SVN 更新。
   Sync-Time       使用 NTP 对 Agent 主机执行一次校时。
 
 ## Jenkins 自由风格项目配置
 
-在构建步骤“Execute Windows batch command（执行 Windows 批处理命令）”中填写以下内容。将 ASSETS_DIR 改为实际部署目录，该目录必须包含 config.xml 和 pathlist.xml。
+在构建步骤“Execute Windows batch command（执行 Windows 批处理命令）”中填写以下内容。将 ASSETS_DIR 改为实际部署目录，执行 Update 只需 SVN 工作副本；执行服务维护命令时，该目录必须包含 config.xml 和 pathlist.xml。
 
   @echo off
   chcp 65001 >nul
@@ -36,7 +38,7 @@
   call "%ASSETS_DIR%\jenkins\maintain-assets.bat" "%MAINT_ACTION%"
   exit /b %errorlevel%
 
-将 MAINT_ACTION 配为选项参数，可选值为 Check、Status、Update-Restart、Restart、Stop、Start、Sync-Time。将 UPDATE_SVN 配为布尔参数，默认值为 true。将作业绑定到部署目录所在的 Agent，并禁用并发构建。Agent 的 PATH 中必须包含 SVN 命令行工具，运行 Agent 的 Windows 账户需要具备相应的 SVN 访问权限。
+将 MAINT_ACTION 配为选项参数，可选值为 Check、Status、Update、Update-Restart、Restart、Stop、Start、Sync-Time。将 UPDATE_SVN 配为布尔参数，默认值为 true。将作业绑定到部署目录所在的 Agent，并禁用并发构建。Agent 的 PATH 中必须包含 SVN 命令行工具，运行 Agent 的 Windows 账户需要具备相应的 SVN 访问权限。
 
 如需显示服务器窗口，请在已登录的交互式桌面会话中运行 Agent，并确保 Agent 与服务器进程的账户和提权级别相互兼容。默认禁止在会话 0 中启动应用；设置 HEADLESS=true 可允许在该会话中启动。
 
@@ -44,7 +46,7 @@
 
 ## 启动前的时差检查
 
-Start、Restart 和 Update-Restart 都会先比较 Agent 与 Jenkins 控制器的 UTC 时间。即使设置了 UPDATE_SVN=false，也会执行检查。默认允许相差 5 分钟，快慢两个方向均取绝对值。差值等于阈值时通过，超过阈值时返回退出码 1。检查在加锁、操作进程、请求启动令牌、运行 copy.bat 和更新 SVN 之前执行，仅比较时间。单独执行 Check、Status、Stop 或 Sync-Time 不触发此检查。
+Start、Restart 和 Update-Restart 都会先比较 Agent 与 Jenkins 控制器的 UTC 时间。即使设置了 UPDATE_SVN=false，也会执行检查。默认允许相差 5 分钟，快慢两个方向均取绝对值。差值等于阈值时通过，超过阈值时返回退出码 1。检查在加锁、操作进程、请求启动令牌、运行 copy.bat 和更新 SVN 之前执行，仅比较时间。单独执行 Check、Status、Stop、Update 或 Sync-Time 不触发此检查。
 
   MASTER_TIME_URL         Jenkins 控制器的直连地址，例如 http://10.21.0.214:8080/。未设置时使用 JENKINS_URL。
   MAX_CLOCK_SKEW_MINUTES  允许的时差，单位为分钟。建议配置为 Jenkins 字符串参数，默认值为 5。
@@ -74,7 +76,7 @@ Start、Restart 和 Update-Restart 在启动前均从 Assets 目录运行 Assets
 
 脚本从 config/global/verifyurl 读取令牌地址。响应必须是单个可打印 ASCII 令牌，不能含空白、引号或反斜杠，也不能是 JSON 或 HTML。若预检时发现响应格式不符，脚本会在停止进程前报错，此时需根据实际响应调整解析逻辑。脚本不打印令牌，也不通过 cmd.exe 传递令牌。与 ServerManage 一样，令牌作为 EXE 的命令行参数传入，具备足够权限的进程检查工具仍可读取它。
 
-发生 SVN 冲突时作业失败。脚本不会自动覆盖冲突、还原文件、回滚部署或在更新失败后重启。若部分进程已启动，后续启动失败时，已启动的进程保持运行，请先查看日志再重试。
+Update 和启用 SVN 更新的 Update-Restart 会递归更新工作副本，包括通过 svn:externals 引入的外部项目。固定修订号的外部项目按定义检出，未固定的外部项目更新到其配置路径的最新修订。运行 Agent 的账户也需要能读取外部仓库。更新使用 theirs-full 处理已有冲突和本次更新产生的冲突。发生文本冲突时，整个冲突文件采用远端内容，本地对该文件的修改会丢失。未冲突的文件仍按 SVN 的正常规则更新。若 SVN 无法自动处理冲突（如部分树冲突），作业报错并输出路径；Update-Restart 在更新失败后不会启动服务。若部分进程已启动，后续启动失败时，已启动的进程保持运行，请先查看日志再重试。
 
 启动后默认按 EXE 完整路径观察进程 20 秒，只能确认进程在此期间存活。登录、网络、数据库和业务就绪状态需要单独验证。维护进度直接输出到 Jenkins，服务器应用自身的运行日志请查看 Assets\log。
 

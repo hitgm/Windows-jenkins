@@ -1,7 +1,7 @@
 #requires -Version 4.0
 [CmdletBinding()]
 param(
-    [ValidateSet('Check','Status','Stop','Start','Restart','Update-Restart','Sync-Time')]
+    [ValidateSet('Check','Status','Stop','Start','Restart','Update','Update-Restart','Sync-Time')]
     [string]$Action = 'Check',
     [string]$AssetsDir = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipSvn,
@@ -320,16 +320,33 @@ function Get-Token {
         }
     } catch { throw 'Token fetch/validation failed. Expected HTTP 200 and one plain-text token; response is not logged.' }
 }
-function Check-Svn {
+function Check-Svn([switch]$ResolveConflicts, [switch]$Preflight) {
     $null = Get-Command svn.exe -ErrorAction Stop
     & svn.exe info --non-interactive $root | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Assets is not an accessible SVN working copy.' }
-    $status = & svn.exe status --xml --non-interactive $root
+    $status = & svn.exe status --depth infinity --xml --non-interactive $root
     if ($LASTEXITCODE -ne 0) { throw 'SVN status failed.' }
     $doc = [xml]($status -join [Environment]::NewLine)
-    if ($doc.SelectNodes("//wc-status[@item='conflicted' or @props='conflicted' or @tree-conflicted='true']").Count -gt 0) {
-        throw 'SVN conflicts detected; resolve them before startup.'
+    foreach ($entry in $doc.SelectNodes("//entry[wc-status[@item='conflicted' or @props='conflicted' or @tree-conflicted='true']]")) {
+        $path = $entry.GetAttribute('path')
+        if ($Preflight) { Log ('SVN conflict pending update: ' + $path); continue }
+        if (-not $ResolveConflicts) { throw ('Unresolved SVN conflict: ' + $path) }
+        Log ('Accept incoming SVN version: ' + $path)
+        & svn.exe resolve --non-interactive --depth empty --accept theirs-full -- ($path + '@')
+        if ($LASTEXITCODE -ne 0) { throw ('Cannot accept incoming SVN version: ' + $path) }
     }
+}
+function Open-DeploymentLock {
+    [IO.File]::Open((Join-Path $root '.jenkins-deploy.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+}
+function Update-Svn {
+    Log 'SVN update begins (including svn:externals).'
+    Check-Svn -ResolveConflicts
+    & svn.exe update --depth infinity --non-interactive --accept theirs-full $root
+    if ($LASTEXITCODE -ne 0) { throw 'SVN update failed.' }
+    Check-Svn -ResolveConflicts
+    Check-Svn
+    Log 'SVN update completed.'
 }
 function Report-ServerProcesses {
     $rows = @(Get-CimInstance Win32_Process | Where-Object {
@@ -437,6 +454,9 @@ try {
     if ($Action -in @('Start','Restart','Update-Restart')) { Assert-MasterClock -LimitMinutes $MaxClockSkewMinutes }
     if ($Action -eq 'Sync-Time') {
         Sync-Clock
+    } elseif ($Action -eq 'Update') {
+        $lock = Open-DeploymentLock
+        Update-Svn
     } else {
     $starting = $Action -in @('Start','Restart','Update-Restart')
     $script:plan = Read-Plan ($starting -or $Action -eq 'Check') $starting
@@ -455,25 +475,21 @@ try {
         if ($starting -and -not $Headless -and [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
             throw 'Desktop required: Agent must run in the logged-on desktop session, not a WinSW service. Headless permits background operation.'
         }
-        $lock = [IO.File]::Open((Join-Path $root '.jenkins-deploy.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $lock = Open-DeploymentLock
         $null = Snapshot
         $watchers = @(Get-CimInstance Win32_Process | Where-Object {
             $_.CommandLine -and $_.CommandLine -match 'server_watchdog\.py' -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0
         })
         if ($watchers.Count -gt 0) { throw 'Stop the watchdog for this Assets deployment before maintenance; wait for it to exit.' }
-        if ($Action -eq 'Update-Restart' -and -not $SkipSvn) { Check-Svn }
+        if ($Action -eq 'Update-Restart' -and -not $SkipSvn) { Check-Svn -Preflight }
         if ($starting) {
             if (-not (Test-Path -LiteralPath (Join-Path $root 'copy.bat') -PathType Leaf)) { throw 'Assets\copy.bat is missing.' }
             $token = Get-Token; Log 'Token preflight OK (value hidden).'
         }
         if ($Action -in @('Stop','Restart','Update-Restart')) { Stop-Servers }
         if ($Action -eq 'Update-Restart' -and -not $SkipSvn) {
-            Log 'SVN update begins.'
-            & svn.exe update --non-interactive --accept postpone $root
-            if ($LASTEXITCODE -ne 0) { throw 'SVN update failed. Servers remain stopped.' }
-            Check-Svn
+            Update-Svn
             $script:plan = Read-Plan $true $true
-            Log 'SVN update completed.'
         }
         if ($starting) {
             Invoke-ApplicationCopy
