@@ -1,0 +1,68 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<project>
+  <actions/>
+  <description>更新丝路test1（trunk)</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>5</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>-1</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>MAINT_ACTION</name>
+          <description>Update-Restart（更新重启）
+Update（仅更新）</description>
+          <choices class="java.util.Arrays$ArrayList">
+            <a class="string-array">
+              <string>Update-Restart</string>
+              <string>Update</string>
+              <string>Restart</string>
+              <string>Start</string>
+              <string>Stop</string>
+              <string>Sync-Time</string>
+              <string>Check</string>
+              <string>Status</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>UPDATE_SVN</name>
+          <description>是否更新；true：进行更新</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <assignedNode>SRO-test1</assignedNode>
+  <canRoam>false</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.BatchFile>
+      <command>@echo off&#xd;
+chcp 65001 &gt;nul&#xd;
+&#xd;
+set &quot;MASTER_TIME_URL=http://10.21.0.214:8080/&quot;&#xd;
+set &quot;MAX_CLOCK_SKEW_MINUTES=10&quot;&#xd;
+&#xd;
+set &quot;ASSETS_DIR=D:\deploy\SRO&quot;&#xd;
+&#xd;
+call &quot;%ASSETS_DIR%\jenkins\maintain-assets.bat&quot; &quot;%MAINT_ACTION%&quot;&#xd;
+exit /b %errorlevel%</command>
+      <configuredLocalRules/>
+    </hudson.tasks.BatchFile>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>

@@ -1,0 +1,101 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job@1624.ve973eb_34e031">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2293.v6e7193cec599"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2293.v6e7193cec599">
+      <jobProperties>
+        <string>org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty</string>
+      </jobProperties>
+      <triggers/>
+      <parameters>
+        <string>PACKAGE_SCOPE</string>
+        <string>CUSTOM_PACKAGE_FILES</string>
+      </parameters>
+      <options>
+        <string>skipDefaultCheckout</string>
+      </options>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description>丝路服务器打包-trunk分支</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>10</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>-1</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+      <abortPrevious>false</abortPrevious>
+    </org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>PACKAGE_SCOPE</name>
+          <description>选择服务器发布包的文件范围</description>
+          <choices class="java.util.Arrays$ArrayList">
+            <a class="string-array">
+              <string>全量打包</string>
+              <string>打包开服时间</string>
+              <string>打包 Lua 脚本和 JSON 配置</string>
+              <string>打包 Lua 脚本</string>
+              <string>打包 JSON 配置</string>
+              <string>打包应用程序</string>
+              <string>自定义文件打包</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.TextParameterDefinition>
+          <name>CUSTOM_PACKAGE_FILES</name>
+          <description>仅用于自定义文件打包。每行填写一个相对于 Assets 的文件路径，readme.txt 自动加入。</description>
+          <trim>false</trim>
+        </hudson.model.TextParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+    <EnvInjectJobProperty plugin="envinject@2.941.v351a_20c0a_3ca_">
+      <info>
+        <propertiesContent>SRO_ASSETS_WORKING_COPY=D:\package\SRO\server_trunk</propertiesContent>
+        <secureGroovyScript plugin="script-security@1436.v1082791135e4">
+          <script></script>
+          <sandbox>true</sandbox>
+        </secureGroovyScript>
+        <loadFilesFromMaster>false</loadFilesFromMaster>
+      </info>
+      <on>true</on>
+      <keepJenkinsSystemVariables>true</keepJenkinsSystemVariables>
+      <keepBuildVariables>true</keepBuildVariables>
+      <overrideBuildParameters>false</overrideBuildParameters>
+    </EnvInjectJobProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps@4403.v471713a_cea_19">
+    <scm class="hudson.scm.SubversionSCM" plugin="subversion@1351.v86fb_1d6b_e10e">
+      <locations>
+        <hudson.scm.SubversionSCM_-ModuleLocation>
+          <remote>https://10.21.3.147/svn/sro_program/trunk/server/Assets</remote>
+          <credentialsId>guming-svn</credentialsId>
+          <local>.</local>
+          <depthOption>infinity</depthOption>
+          <ignoreExternalsOption>true</ignoreExternalsOption>
+          <cancelProcessOnExternalsFail>true</cancelProcessOnExternalsFail>
+        </hudson.scm.SubversionSCM_-ModuleLocation>
+      </locations>
+      <excludedRegions></excludedRegions>
+      <includedRegions></includedRegions>
+      <excludedUsers></excludedUsers>
+      <excludedRevprop></excludedRevprop>
+      <excludedCommitMessages></excludedCommitMessages>
+      <workspaceUpdater class="hudson.scm.subversion.UpdateUpdater"/>
+      <ignoreDirPropChanges>false</ignoreDirPropChanges>
+      <filterChangelog>false</filterChangelog>
+      <quietOperation>true</quietOperation>
+      <cleanupOnLockedWorkspace>false</cleanupOnLockedWorkspace>
+    </scm>
+    <scriptPath>tools/internal/package/Jenkinsfile</scriptPath>
+    <lightweight>true</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

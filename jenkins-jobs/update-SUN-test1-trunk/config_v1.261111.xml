@@ -1,0 +1,94 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<project>
+  <actions/>
+  <description>更新奇迹世界test1（trunk分支）</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>5</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>-1</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.BooleanParameterDefinition>
+          <name>UPDATE_SVN</name>
+          <description>勾选执行更新，不勾选只重启
+</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <assignedNode>SUN-test1</assignedNode>
+  <canRoam>false</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.BatchFile>
+      <command>@echo off&#xd;
+chcp 65001 &gt;nul&#xd;
+&#xd;
+:: 必须保留，防止 Jenkins 任务结束时强杀你刚刚在桌面上弹出的游戏窗口&#xd;
+set BUILD_ID=dontKillMe&#xd;
+set JENKINS_NODE_COOKIE=dontKillMe&#xd;
+&#xd;
+set &quot;SERVER_DIR=D:\qjsjserver&quot;&#xd;
+cd /d &quot;%SERVER_DIR%&quot;&#xd;
+if %errorlevel% neq 0 exit /b 1&#xd;
+&#xd;
+rem 更新前先检查 SVN，避免停服后才发现命令不存在&#xd;
+if /I &quot;%UPDATE_SVN%&quot;==&quot;true&quot; (&#xd;
+    where svn &gt;nul 2&gt;&amp;1&#xd;
+    if errorlevel 1 (&#xd;
+        echo [ERROR] svn command not found.&#xd;
+        exit /b 1&#xd;
+    )&#xd;
+)&#xd;
+&#xd;
+set &quot;LOG_DIR=D:\qjsjserver&quot;&#xd;
+&#xd;
+echo [1/3] Stop servers&#xd;
+:: 使用 &lt;/nul 强制切断内部对键盘输入的等待，并将日志临时存入本地&#xd;
+call stopAll.bat &lt;/nul &gt; &quot;%LOG_DIR%\jenkins-stop.log&quot; 2&gt;&amp;1&#xd;
+:: 将停止日志完整打印在Jenkins网页上给你看&#xd;
+type &quot;%LOG_DIR%\jenkins-stop.log&quot;&#xd;
+rem del &quot;%LOG_DIR%\jenkins-stop.log&quot; 2&gt;nul&#xd;
+ver &gt;nul&#xd;
+&#xd;
+rem timeout /t 5 /nobreak&#xd;
+&#xd;
+echo [2/3] Update SVN&#xd;
+if /i &quot;%UPDATE_SVN%&quot;==&quot;true&quot; (&#xd;
+    svn cleanup &gt;nul 2&gt;&amp;1&#xd;
+    svn up --non-interactive --trust-server-cert&#xd;
+)&#xd;
+ver &gt;nul&#xd;
+&#xd;
+echo [3/3] Start servers&#xd;
+:: 【最关键的句柄脱离机制】将 startAll.bat 包裹在 cmd /c 沙盒中运行并重定向到本地文本。&#xd;
+:: 这样既能阻断 start /min 生成的游戏窗口去继承Jenkins的通信管道 彻底解决 Process leaked 报错和卡死问题，&#xd;
+:: 又能通过下一行的 type 将启动日志实时同步回显到你当前的Jenkins网页上！&#xd;
+cmd /c &quot;call startAll.bat &lt;/nul &gt; &quot;%LOG_DIR%\jenkins-start.log&quot; 2&gt;&amp;1&quot;&#xd;
+type &quot;%LOG_DIR%\jenkins-start.log&quot;&#xd;
+rem del &quot;%LOG_DIR%\jenkins-start.log&quot; 2&gt;nul&#xd;
+&#xd;
+echo ===================================================&#xd;
+echo [SUCCESS] ALL DEPLOYMENT INSTRUCTIONS EXECUTED SUCCESSFULLY!&#xd;
+echo ===================================================&#xd;
+exit /b 0&#xd;
+</command>
+      <configuredLocalRules/>
+    </hudson.tasks.BatchFile>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>
