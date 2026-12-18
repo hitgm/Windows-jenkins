@@ -1,0 +1,111 @@
+pipeline {
+    agent { label 'SUN-packager' }
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        choice(name: 'PACKAGE_MODE', choices: ['常规打包', '自定义打包'], description: '自定义打包只使用文件列表。')
+        text(name: 'CUSTOM_FILES', defaultValue: '', description: '自定义打包文件列表，每行一个文件。输入 qjsjserver 相对路径')
+        booleanParam(name: 'PACKAGE_GAME_SERVER', defaultValue: true, description: '打包 GameServer、GameServer1、GameServer2、KFGameServer10')
+        choice(name: 'GAME_CONTENT', choices: ['全量打包', '仅 apps', '仅 gamedata 配置'], description: '全量包含 EXE、PDB 和 gamedata。取消勾选 GameServer 时忽略此项。')
+        choice(name: 'GAME_DATA_SCOPE', choices: ['仅打包 db XML 配置', '全量打包（db、map、npcscript）'], description: '适用于包含 GameServer gamedata 的常规打包。')
+        booleanParam(name: 'PACKAGE_M_SERVER', defaultValue: false, description: '打包 NewMServer、KFNewMServer 的 EXE 和 PDB')
+    }
+
+    stages {
+        stage('Prepare SVN source') {
+            steps {
+                script {
+                    if (params.PACKAGE_MODE == '自定义打包') {
+                        if (!params.CUSTOM_FILES?.trim()) {
+                            error('请输入自定义打包文件列表，每行一个文件。')
+                        }
+                    } else if (!params.PACKAGE_GAME_SERVER && !params.PACKAGE_M_SERVER) {
+                        error('请至少勾选 GameServer 或 MServer。')
+                    }
+                    env.RELEASE_PACKAGE_ROOT = powershell(returnStdout: true, encoding: 'UTF-8', script: '''
+                        $ErrorActionPreference = 'Stop'
+                        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                        $checkout = $env:SUN_PACKAGE_SVN_WORKING_COPY
+                        if ([string]::IsNullOrWhiteSpace($checkout)) {
+                            throw 'Set SUN_PACKAGE_SVN_WORKING_COPY on this Jenkins node.'
+                        }
+
+                        $project = Get-Item -LiteralPath $checkout.Trim()
+                        if ($project.PSIsContainer -and $project.Name -eq 'qjsjserver') {
+                            $project = $project.Parent
+                        }
+                        $source = Join-Path $project.FullName 'qjsjserver'
+                        $script = Join-Path $project.FullName 'tools/package/package.ps1'
+                        if (!(Test-Path -LiteralPath $source -PathType Container) -or
+                            !(Test-Path -LiteralPath $script -PathType Leaf)) {
+                            throw "Expected qjsjserver and tools/package/package.ps1 under: $($project.FullName)"
+                        }
+
+                        $artifacts = Join-Path (Get-Location).Path 'jenkins-artifacts'
+                        $comparison = [StringComparison]::OrdinalIgnoreCase
+                        if ($project.FullName.Equals($artifacts, $comparison) -or
+                            $project.FullName.StartsWith($artifacts + [IO.Path]::DirectorySeparatorChar, $comparison)) {
+                            throw "The existing checkout must be outside the build artifact directory: $artifacts"
+                        }
+                        $project.FullName
+                    ''').trim()
+                    echo "Using existing SVN working copy: $env.RELEASE_PACKAGE_ROOT"
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                dir('jenkins-artifacts') {
+                    deleteDir()
+                }
+                script {
+                    if (params.PACKAGE_MODE == '自定义打包') {
+                        writeFile file: 'jenkins-artifacts/custom-files.txt', text: params.CUSTOM_FILES, encoding: 'UTF-8'
+                    }
+                    def gameContents = ['全量打包': 'Full', '仅 apps': 'Apps', '仅 gamedata 配置': 'GameData']
+                    def gameDataScope = params.GAME_DATA_SCOPE == '全量打包（db、map、npcscript）' ? 'All' : 'Db'
+                    withEnv([
+                        "RELEASE_GAME_DATA_SCOPE=${gameDataScope}",
+                        "RELEASE_GAME_CONTENT=${gameContents[params.GAME_CONTENT]}",
+                        "RELEASE_SKIP_GAME=${!params.PACKAGE_GAME_SERVER}",
+                        "RELEASE_INCLUDE_M=${params.PACKAGE_M_SERVER}"
+                    ]) {
+                        powershell(script: '''
+                            $packageOptions = @{
+                                Package = $true
+                                SkipGameServer = ($env:RELEASE_SKIP_GAME -eq 'true')
+                                IncludeMServer = ($env:RELEASE_INCLUDE_M -eq 'true')
+                                GameContent = $env:RELEASE_GAME_CONTENT
+                                GameDataScope = $env:RELEASE_GAME_DATA_SCOPE
+                                OutputRoot = 'jenkins-artifacts'
+                            }
+                            $fileList = 'jenkins-artifacts/custom-files.txt'
+                            if (Test-Path -LiteralPath $fileList -PathType Leaf) {
+                                $packageOptions.FileList = $fileList
+                            }
+                            $packageOptions.SourceDir = Join-Path $env:RELEASE_PACKAGE_ROOT 'qjsjserver'
+                            $packageScript = Join-Path $env:RELEASE_PACKAGE_ROOT 'tools/package/package.ps1'
+                            & $packageScript @packageOptions
+                            exit $LASTEXITCODE
+                        ''')
+                    }
+                    def archiveName = powershell(returnStdout: true, script: '''
+                        Get-ChildItem -LiteralPath 'jenkins-artifacts' -Filter 'qjsjserver_*.rar' -File |
+                            Select-Object -ExpandProperty Name
+                    ''').trim()
+                    if (!(archiveName ==~ /qjsjserver_[0-9]{12}\.rar/)) {
+                        error('预期生成一个 qjsjserver_yyyyMMddHHmm.rar 压缩包。')
+                    }
+                    def artifact = "jenkins-artifacts/${archiveName}"
+                    archiveArtifacts artifacts: artifact, onlyIfSuccessful: true
+                    echo "HTTP download: ${env.BUILD_URL}artifact/${artifact}"
+                }
+            }
+        }
+    }
+}
